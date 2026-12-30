@@ -3,3 +3,10 @@ __pycache__/
 .env
 *.db
 .DS_Store
+
+# 실제 거래내역은 GitHub에 올리지 않는다
+my_data/
+*.csv
+*.xls
+*.xlsx
+*.pdf

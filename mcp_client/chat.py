@@ -1,4 +1,4 @@
-"""용돈 기록 MCP를 쓰는 챗봇. MCP 서버에 연결해 도구 목록을 받고, AI가 고른 도구를 서버에서 실행한다."""
+"""투자 일기 MCP를 쓰는 챗봇. MCP 서버에 연결해 도구 목록을 받고, AI가 고른 도구를 서버에서 실행한다."""
 
 import asyncio
 import getpass
@@ -15,8 +15,8 @@ SERVER = Path(__file__).resolve().parent.parent / "mcp_server" / "server.py"
 BASE_URL = os.getenv("AI_BASE_URL", "https://hackathon.jitda.io/llm/v1")
 MODEL = os.getenv("AI_MODEL", "jitda-chat")
 RULES = (
-    "너는 용돈 관리를 돕는 도우미다. 돈을 쓰거나 받았다고 하면 도구로 저장하고, 용돈에 대한 질문은 도구로 찾아본 뒤 답한다. "
-    "기록에 없으면 없다고 답한다. 한국어로 짧게 답한다."
+    "너는 지난 주식 거래를 정리하고 돌아보는 것을 돕는 도우미다. 거래에 대한 질문은 도구로 찾아본 뒤 답하고, "
+    "기록에 없으면 없다고 답한다. 무엇을 사거나 팔라고 추천하지 않는다. 한국어로 짧게 답한다."
 )
 
 

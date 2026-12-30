@@ -1,20 +1,20 @@
-# 용돈 기록 MCP
+# 투자 일기 MCP
 
-받은 돈과 쓴 돈을 말로 기록하고, "이번 달에 얼마 썼어?"라고 물어볼 수 있는 MCP 서버와 챗봇입니다.
-AI는 내가 돈을 얼마나 썼는지 혼자서는 알 수 없어서 만들었습니다.
+거래내역서에서 주식 거래를 읽어 정리하고, 왜 사고팔았는지 적어 두었다가 돌아보는 MCP 서버와 챗봇입니다.
+거래내역서에는 무엇을 언제 샀는지만 있고 **왜 샀는지는 없습니다.** AI도 혼자서는 모르는 나만의 기록이라 만들었습니다.
 
 | 폴더 | 하는 일 |
 |---|---|
-| `mcp_server/` | 도구를 가진 쪽. 용돈을 기록하고 찾는 도구 두 개 |
+| `mcp_server/` | 도구를 가진 쪽. 거래를 넣고, 찾고, 돌아보는 도구 네 개 |
 | `mcp_client/` | 도구를 쓰는 쪽. 서버에 연결해서 AI가 도구를 쓰게 하는 챗봇 |
+| `my_data/` | 거래내역서 PDF를 넣는 곳. 직접 만들고, GitHub에는 올라가지 않음 |
 
 | 도구 | 하는 일 |
 |---|---|
-| `add_money` | 수입이나 지출 한 건을 저장한다 |
-| `find_money` | 기간이나 낱말로 기록을 찾고 합계, 분류별 지출, 남은 돈을 알려 준다 |
-
-기록은 내 컴퓨터의 `mcp_server/money.db`에 저장되고, GitHub에는 올라가지 않습니다.
-다만 AI에게 물어보면 찾은 기록이 그 AI 서비스로 전달되니 계좌번호나 비밀번호는 적지 마세요.
+| `import_trades` | `my_data`의 거래내역서 PDF에서 구매, 판매, 배당을 읽어 넣는다. 다시 넣어도 겹치지 않는다 |
+| `find_trades` | 기간, 종목, 종류로 거래와 적어 둔 이유를 찾는다 |
+| `save_note` | 거래 하나에 사고판 이유나 돌아본 생각을 적는다 |
+| `review_trades` | 종목별로 판 결과, 배당, 수수료, 세금을 정리한다 |
 
 ## 설치
 
@@ -27,6 +27,7 @@ git clone https://github.com/imdakyung/my-money-mcp
 cd my-money-mcp
 py -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
+mkdir my_data
 ```
 
 macOS
@@ -36,7 +37,10 @@ git clone https://github.com/imdakyung/my-money-mcp
 cd my-money-mcp
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
+mkdir my_data
 ```
+
+증권사에서 받은 거래내역서 PDF를 `my_data`에 넣습니다. 암호가 없는 파일이어야 합니다.
 
 ## 1. 챗봇에서 쓰기
 
@@ -44,13 +48,12 @@ python3 -m venv .venv
 .venv\Scripts\python mcp_client\chat.py
 ```
 
-macOS는 `.venv/bin/python mcp_client/chat.py`입니다.
+macOS는 `.venv/bin/python mcp_client/chat.py`입니다. 짓다 AI 키를 붙여넣고 말합니다.
 
-짓다 AI 키를 붙여넣고 말합니다. 키는 화면에 보이지 않고, 파일에도 저장하지 않습니다.
-
-- "용돈 5만 원 받았어"
-- "카페에서 4500원 썼어"
-- "이번 달에 얼마 썼고 얼마 남았어?"
+- "거래내역서 넣어 줘"
+- "4월에 뭘 샀어?"
+- "그중 첫 번째는 실적이 좋아서 샀어. 이유로 적어 줘"
+- "판 주식들 결과를 돌아보고 싶어"
 
 ## 2. Claude Code에서 쓰기
 
@@ -66,10 +69,26 @@ macOS
 claude mcp add --scope user my-money -- "$PWD/.venv/bin/python" "$PWD/mcp_server/server.py"
 ```
 
-Claude Code를 껐다 켜고 `/mcp`에서 `my-money`를 확인한 뒤 "내 용돈 기록에서 이번 달 지출을 찾아 줘"라고 물어봅니다.
-챗봇에서 저장한 기록도 함께 나옵니다.
+Claude Code를 껐다 켜고 "내 투자 일기에서 4월에 산 주식을 찾아 줘"라고 물어봅니다.
 
 연결 끊기: `claude mcp remove --scope user my-money`
+
+## 3. HTML 보고서로 보기
+
+```powershell
+.venv\Scripts\python mcp_client\report.py
+```
+
+macOS는 `.venv/bin/python mcp_client/report.py`입니다. 키가 필요 없습니다.
+`my_data/report.html`이 만들어지고, 더블클릭하면 브라우저에서 열립니다. 거래나 이유를 추가한 뒤에는 다시 실행합니다.
+
+## 알아 둘 점
+
+- 한 증권사의 거래내역서 PDF 모양에 맞췄고, 달러 거래로만 확인했습니다. 원화 주식 거래나 다른 증권사 파일은 맞지 않을 수 있습니다.
+- 판 결과는 평균 구매가로 계산하고 수수료와 세금을 뺀 값입니다. 환율로 생긴 이익과 손해, 주식 분할은 계산하지 않습니다. 세금 신고에는 쓰지 마세요.
+- 지난 거래를 돌아보는 용도입니다. 무엇을 사고팔지 추천하지 않습니다.
+- 이체와 환전, 이름, 계좌번호는 저장하지 않습니다. 기록은 내 컴퓨터의 `mcp_server/trades.db`에만 저장됩니다.
+- 질문하면 찾은 거래의 종목과 금액이 그 AI 서비스로 전달됩니다.
 
 ## 참고
 
