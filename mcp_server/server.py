@@ -1,14 +1,18 @@
 """투자 일기 MCP 서버. 거래내역서에서 주식 거래를 읽어 정리하고, 왜 사고팔았는지 적어 두고 돌아보게 한다."""
 
 import hashlib
+import json
 import re
 import sqlite3
+import urllib.error
+import urllib.request
 from collections import Counter
 from datetime import date
 from pathlib import Path
 from typing import Literal
 
 import pdfplumber
+import toss
 from mcp.server.mcpserver import MCPServer
 
 FOLDER = Path(__file__).resolve().parent
@@ -32,6 +36,7 @@ def connect() -> sqlite3.Connection:
         "quantity REAL, price REAL, amount REAL, settled REAL, fee REAL, tax REAL, rate REAL)"
     )
     conn.execute("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, trade_id INTEGER, date TEXT, text TEXT)")
+    conn.execute("CREATE TABLE IF NOT EXISTS rates (day TEXT PRIMARY KEY, published TEXT, rate REAL)")
     return conn
 
 
@@ -210,6 +215,71 @@ def read_mirae(path: Path) -> tuple[list[dict], list[str]]:
     return trades, failed
 
 
+# ---- 저장하기 ----
+
+
+def twin(conn: sqlite3.Connection, trade: dict, used: set[int]) -> int | None:
+    """거래내역서와 토스 API에 똑같이 있는 거래를 찾는다. 날짜 기준이 달라 며칠 어긋날 수 있다."""
+    from_api = trade["key"].startswith("토스API")
+    rows = conn.execute(
+        "SELECT * FROM trades WHERE broker = '토스증권' AND kind = ? AND code = ? AND currency = ? "
+        "AND (key LIKE '토스API%') != ? ORDER BY abs(julianday(date) - julianday(?)), id",
+        (trade["kind"], trade["code"], trade["currency"], from_api, trade["date"]),
+    )
+    for row in rows:
+        days = abs((date.fromisoformat(row["date"]) - date.fromisoformat(trade["date"])).days)
+        if row["id"] in used or days > 7:
+            continue
+        if trade["kind"] == "배당":  # 세금을 빼기 전과 뺀 뒤 중 어느 금액인지 자료마다 다를 수 있다
+            same = any(abs(a - b) < 0.011 for a in (row["amount"], row["settled"]) for b in (trade["amount"], trade["settled"]))
+        else:
+            same = abs(row["quantity"] - trade["quantity"]) < 1e-6 and abs(row["settled"] - trade["settled"]) < 0.011
+        if same:
+            return row["id"]
+    return None
+
+
+def add_trades(conn: sqlite3.Connection, trades: list[dict]) -> int:
+    """새 거래만 넣고, 몇 건을 넣었는지 돌려준다."""
+    added, used, matched = 0, set(), set()
+    for trade in trades:
+        if trade["key"] in matched or conn.execute("SELECT 1 FROM trades WHERE key = ?", (trade["key"],)).fetchone():
+            continue
+        if trade["broker"] == "토스증권" and (row_id := twin(conn, trade, used)):
+            used.add(row_id)
+            matched.add(trade["key"])
+            continue
+        conn.execute(
+            "INSERT INTO trades (key, broker, date, kind, name, code, currency, quantity, price, amount, "
+            "settled, fee, tax, rate) VALUES (:key, :broker, :date, :kind, :name, :code, :currency, :quantity, :price, "
+            ":amount, :settled, :fee, :tax, :rate)",
+            trade,
+        )
+        added += 1
+    conn.commit()
+    return added
+
+
+# ---- 환율 ----
+
+
+def get_rate(conn: sqlite3.Connection, day: str) -> tuple[str, float]:
+    """그날의 1달러가 몇 원인지 찾는다. 쉬는 날이면 바로 앞 영업일 것이다. 밖으로 보내는 것은 날짜뿐이다."""
+    if saved := conn.execute("SELECT published, rate FROM rates WHERE day = ?", (day,)).fetchone():
+        return saved["published"], saved["rate"]
+    request = urllib.request.Request(
+        f"https://api.frankfurter.dev/v1/{day}?base=USD&symbols=KRW", headers={"User-Agent": "python-mcp-client"}
+    )
+    with urllib.request.urlopen(request, timeout=15) as response:
+        found = json.load(response)
+    published, rate = found["date"], float(found["rates"]["KRW"])
+    # 최근 날짜는 환율이 아직 안 나왔을 수 있어 저장해 두지 않는다
+    if published == day or (date.today() - date.fromisoformat(day)).days > 7:
+        conn.execute("INSERT OR REPLACE INTO rates VALUES (?, ?, ?)", (day, published, rate))
+        conn.commit()
+    return published, rate
+
+
 # ---- 찾기와 계산 ----
 
 
@@ -236,6 +306,8 @@ def tidy(value: float) -> float:
 
 
 def money(value: float, currency: str) -> str:
+    if currency == "환율":
+        return f"{value:,.2f}원"
     return f"{value:,.2f}달러" if currency == "달러" else f"{value:,.0f}원"
 
 
@@ -298,7 +370,7 @@ def import_trades() -> dict:
     files = sorted([*DATA_FOLDER.glob("*.pdf"), *DATA_FOLDER.glob("미래에셋*.txt")])
     if not files:
         return {"오류": "my_data 폴더에 거래내역서가 없다."}
-    added, found, failed = 0, 0, []
+    batch, found, failed = [], 0, []
     conn = connect()
     for number_, path in enumerate(files, 1):
         try:
@@ -313,16 +385,68 @@ def import_trades() -> dict:
         if not trades:
             failed.append(f"{number_}번째 파일: 구매, 판매, 배당 기록을 찾지 못함")
         found += len(trades)
-        for trade in trades:
-            added += conn.execute(
-                "INSERT OR IGNORE INTO trades (key, broker, date, kind, name, code, currency, quantity, price, amount, "
-                "settled, fee, tax, rate) VALUES (:key, :broker, :date, :kind, :name, :code, :currency, :quantity, :price, "
-                ":amount, :settled, :fee, :tax, :rate)",
-                trade,
-            ).rowcount
-    conn.commit()
+        batch += trades
+    added = add_trades(conn, batch)
     conn.close()
     return {"읽은 파일": len(files), "찾은 거래": found, "새로 넣은 거래": added, "이미 있던 거래": found - added, "실패": failed}
+
+
+@server.tool()
+def sync_toss() -> dict:
+    """토스증권에서 새 거래를 바로 가져와 내 투자 일기에 넣는다. 토스 거래를 가져오거나 새로 고쳐 달라고 하면 쓴다.
+
+    조회만 한다. 주식을 사고파는 기능은 없으니 주문을 부탁받으면 할 수 없다고 답한다.
+    거래내역서로 이미 넣은 거래와는 겹치지 않는다. 날짜는 결제일이라 주문한 날보다 며칠 늦을 수 있다.
+    키가 없다고 나오면 터미널에서 직접 저장하라고 알려 준다. 키를 대화창에 적어 달라고 하지 않는다.
+    """
+    try:
+        trades, skipped = toss.fetch_trades()
+    except toss.TossError as error:
+        return {"오류": str(error)}
+    conn = connect()
+    added = add_trades(conn, trades)
+    conn.close()
+    return {"찾은 거래": len(trades), "새로 넣은 거래": added, "이미 있던 거래": len(trades) - added, "건너뜀": dict(skipped)}
+
+
+@server.tool()
+def find_rate(day: str = "", trade_id: int = 0) -> dict:
+    """거래한 날의 달러 환율을 찾는다. 그날 환율이 얼마였는지, 달러 거래가 원화로 얼마였는지 물으면 쓴다.
+
+    trade_id는 find_trades 결과의 '번호'다. 거래를 두고 물으면 trade_id를, 날짜만 물으면 day를 2026-12-30 모양으로 넣는다.
+    '기준환율'은 유럽중앙은행이 하루 한 번 내는 값이다. 쉬는 날이면 바로 앞 영업일 값이고 '환율 날짜'에 나온다.
+    '증권사 환율'은 거래내역에 적힌 값이다. 둘은 조금 다를 수 있으니 어느 환율인지 함께 말한다.
+    """
+    conn = connect()
+    try:
+        trade = conn.execute("SELECT * FROM trades WHERE id = ?", (trade_id,)).fetchone() if trade_id else None
+        if trade_id and not trade:
+            return {"오류": f"{trade_id}번 거래가 없다. find_trades로 번호를 확인한다."}
+        day = trade["date"] if trade else check_date(day)
+        if not day:
+            return {"오류": "날짜나 거래 번호가 필요하다."}
+        if not "1999-01-04" <= day <= date.today().isoformat():
+            return {"오류": "1999년 1월 4일부터 오늘까지의 환율만 찾을 수 있다."}
+        published, rate = get_rate(conn, day)
+        written = conn.execute("SELECT DISTINCT rate FROM trades WHERE date = ? AND rate IS NOT NULL", (day,)).fetchall()
+    except ValueError:
+        return {"오류": "날짜는 2026-12-30 모양이어야 한다."}
+    except (urllib.error.URLError, TimeoutError, KeyError):
+        return {"오류": "환율을 가져오지 못했다. 인터넷을 확인하고 잠시 뒤에 다시 한다."}
+    finally:
+        conn.close()
+    result = {
+        "날짜": day,
+        "환율 날짜": published,
+        "기준환율": f"1달러 = {money(rate, '환율')}",
+        "증권사 환율": [money(row["rate"], "환율") for row in written] or "거래내역에 없음",
+    }
+    if trade:
+        result["거래"] = f"{trade['name']} {trade['kind']} {money(trade['settled'], trade['currency'])}"
+        if trade["currency"] == "달러":
+            used = trade["rate"] or rate
+            result["원화로"] = f"약 {money(trade['settled'] * used, '원')} ({'증권사 환율' if trade['rate'] else '기준환율'}로 계산)"
+    return result
 
 
 @server.tool()
@@ -364,6 +488,7 @@ def find_trades(
             "수량": tidy(row["quantity"]) if row["quantity"] else "-",
             "단가": money(row["price"], row["currency"]) if row["price"] else "-",
             "정산금액": money(row["settled"], row["currency"]),
+            "거래 때 환율": money(row["rate"], "환율") if row["rate"] else "-",
             "메모": [
                 f"{note['date']}: {note['text']}"
                 for note in conn.execute("SELECT date, text FROM notes WHERE trade_id = ? ORDER BY id", (row["id"],))
