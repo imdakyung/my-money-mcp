@@ -232,7 +232,7 @@ def in_period(row: sqlite3.Row, start: str, end: str) -> bool:
 
 
 def tidy(value: float) -> float:
-    return round(value, 6)
+    return round(value, 6) + 0.0  # 0을 더하면 -0.0이 0.0이 된다
 
 
 def money(value: float, currency: str) -> str:
