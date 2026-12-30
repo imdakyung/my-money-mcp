@@ -43,7 +43,7 @@ input { font: inherit; padding: 8px 12px; width: 100%; max-width: 320px; box-siz
 <p>판 결과는 평균 구매가로 계산하고 수수료와 세금을 뺀 값입니다. 환율로 생긴 이익과 손해는 들어 있지 않습니다.</p>
 <div class="wrap">__STOCKS__</div>
 <h2>거래 내역</h2>
-<input id="search" type="search" placeholder="종목, 종류, 날짜, 이유로 찾기" aria-label="거래 찾기">
+<input id="search" type="search" placeholder="종목, 증권사, 날짜, 이유로 찾기" aria-label="거래 찾기">
 <p id="shown" aria-live="polite"></p>
 <div class="wrap">__TRADES__</div>
 <script>
@@ -117,14 +117,14 @@ async def main() -> None:
         return
     for trade in trades:
         trade["이유와 생각"] = " / ".join(trade["메모"])
-        trade["수량"] = plain(trade["수량"])
+        trade["수량"] = plain(trade["수량"]) if trade["수량"] != "-" else "-"
     for stock in stocks:
         stock["기록상 남은 수량"] = plain(stock["기록상 남은 수량"])
     summary = f"{trades[-1]['날짜']} ~ {trades[0]['날짜']} · 종목 {len(stocks)}개 · 거래 {len(trades)}건"
     money = {"구매", "판매", "받은 배당", "수수료", "세금", "기록상 남은 수량"}
     html = PAGE.replace("__SUMMARY__", escape(summary))
     html = html.replace("__STOCKS__", table("stocks", list(stocks[0]), stocks, money, {"종목", "판 결과"}))
-    columns = ["날짜", "종류", "종목", "수량", "단가", "정산금액", "이유와 생각"]
+    columns = ["날짜", "증권사", "종류", "종목", "수량", "단가", "정산금액", "이유와 생각"]
     html = html.replace("__TRADES__", table("trades", columns, trades, {"수량", "단가", "정산금액"}, {"종목", "이유와 생각"}))
     REPORT.parent.mkdir(exist_ok=True)
     REPORT.write_text(html, encoding="utf-8")
