@@ -28,12 +28,9 @@ def connect() -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute(
         "CREATE TABLE IF NOT EXISTS trades ("
-        "id INTEGER PRIMARY KEY, key TEXT UNIQUE, date TEXT, kind TEXT, name TEXT, code TEXT, currency TEXT, "
+        "id INTEGER PRIMARY KEY, key TEXT UNIQUE, broker TEXT, date TEXT, kind TEXT, name TEXT, code TEXT, currency TEXT, "
         "quantity REAL, price REAL, amount REAL, settled REAL, fee REAL, tax REAL, rate REAL)"
     )
-    if "broker" not in [column["name"] for column in conn.execute("PRAGMA table_info(trades)")]:
-        # 증권사 칸이 없던 때의 기록은 모두 토스증권 것이다
-        conn.execute("ALTER TABLE trades ADD COLUMN broker TEXT NOT NULL DEFAULT '토스증권'")
     conn.execute("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, trade_id INTEGER, date TEXT, text TEXT)")
     return conn
 
